@@ -1,0 +1,392 @@
+Here’s a practical, end-to-end development plan for Araknoid—structured so you can build iteratively, keep scope sane, and still leave room for fancy effects later (FM-synth SFX, faux-3D, boss fights, the works). I’ll assume Phaser 3 + TypeScript and a virtual resolution of 640×360 (integer-scales cleanly to 720p @1×, 1080p @1.5×, 1440p @2×, 4K @6×). If you want to swap engines later, the design stays valid.
+
+0) High-level goals
+
+Core loop: launch → juggle ball → clear bricks → next level → boss → victory.
+
+Feel: precise, snappy paddle; predictable reflections + controllable spin; tight collision; crunchy SFX.
+
+Tech: Phaser Arcade Physics (custom bounce/“english”), deterministic RNG per level seed, data-driven levels & power-ups.
+
+Scope brackets: start 2D sprites; add faux-3D (parallax, shaders) later; optional WebGL particles.
+
+1) Project scaffold
+
+Folder structure
+
+/src
+  /core         // game bootstrapping, scenes, config
+  /systems      // input, audio, rng, save, pause, ui, analytics (optional)
+  /gameplay     // paddle, ball, bricks, capsules, lasers, boss, collisions
+  /levels       // loader, parser, generator, editor glue
+  /assets       // pipeline descriptors (atlases, sounds)
+  /ui           // HUD, menus, pause, settings
+  /fx           // particles, shaders, screen shake
+/assets
+  /atlas        // sprite sheets & json
+  /audio        // sfx, music
+  /levels       // json, rle, txt
+
+
+Core config (TypeScript)
+
+// src/core/config.ts
+export const GAME = {
+  virtual: { w: 640, h: 360 },
+  physics: {
+    ballBaseSpeed: 250,
+    ballMaxSpeed: 540,
+    spinMaxDeg: 30,       // english cap applied to reflection
+    frictionAir: 0,       // we’ll fake friction with speed clamping
+  },
+  paddle: { width: 64, min: 40, max: 128, speed: 420 },
+  rngSeed: 1337,         // per-level seed set at runtime
+};
+
+2) Milestones (with acceptance criteria)
+M1 — Boot, scaling, input, HUD (1–2 days)
+
+BootScene → PreloadScene → PlayScene, letterbox scaling to fit screen.
+
+Keyboard (A/D, ←/→) + pointer control (paddle follows x with smoothing).
+
+HUD shows lives, score, level, capsule icon slot.
+Done when: window resize doesn’t distort; input latency feels snappy; HUD readable at all scales.
+
+M2 — Paddle + Ball + Walls (1–2 days)
+
+One ball, deterministic launch angle (e.g., 60°) after spacebar.
+
+Custom reflection on paddle: angle depends on contact offset from paddle center.
+
+Clamp speed to [base, max]; tiny “nudge” to avoid shallow infinite horizontals.
+Done when: you can juggle indefinitely; reflections feel predictable, no ghosting/clipping.
+
+Reflection math (stable & controllable):
+
+// relativeHit ∈ [-1, 1], where -1=left edge, 0=center, +1=right edge
+const maxAngle = Phaser.Math.DegToRad(GAME.physics.spinMaxDeg);
+const addAngle = relativeHit * maxAngle;
+const newAngle = Phaser.Math.Angle.Normalize(
+  -Math.PI / 2 + addAngle // up is -90°
+);
+const speed = clamp(ballSpeed * 1.01, base, max); // slight acceleration feel
+ball.setVelocity(Math.cos(newAngle) * speed, Math.sin(newAngle) * speed);
+
+M3 — Bricks grid & collision (2–3 days)
+
+Data-driven grid → bricks with hit points, score, flags.
+
+Multi-hit bricks (e.g., steel), indestructible (gold), explosive, key/door (later).
+
+Efficient collision: spatial hashing not needed with Arcade Physics + AABBs, but do a manual separating axis fix to bias bounce by side hit (top/side).
+Done when: 10+ layouts play correctly; side/top impacts feel right; balls don’t “tunnel”.
+
+M4 — Capsules (power-ups) (2–3 days)
+
+Capsule drop table per brick (seeded RNG) → drift downward → catch by paddle.
+
+First set: Expand, Laser, Disruption (multi-ball), Slow, Catch (sticky), 1-Up, Breakthrough (piercing), Shield (bottom saver).
+
+Stack/cancel rules (e.g., Expand stacks up to max; Laser overrides Catch; timers).
+Done when: each power-up applies & cleans up correctly; no orphaned timers; UI shows active power.
+
+Capsule interface
+
+export interface CapsuleDef {
+  id: 'EXPAND'|'LASER'|'DISRUPT'|'SLOW'|'CATCH'|'1UP'|'PIERCE'|'SHIELD';
+  weight: number;         // drop chance weighting
+  duration?: number;      // ms; undefined for instant (1UP)
+  maxStacks?: number;
+}
+
+M5 — Multiple balls & lifecycle (1–2 days)
+
+Disruption spawns 2 clones w/ small angle offsets; track pool; life ends when all balls lost → life--.
+Done when: no stuck states when all clones lost; scoring consistent per ball.
+
+M6 — Scoring, combos, multipliers (1–2 days)
+
+Score per brick type × combo multiplier for consecutive hits without paddle catch.
+
+Bonus for clear, time bonus, capsule pickup bonus.
+Done when: scoring feels rewarding and transparent; HUD reflects bonuses.
+
+M7 — Level flow & world map (1–2 days)
+
+Level JSON loader, next-level transitions, simple story beats (intro/outro).
+
+“Continue” with limited credits (optional, arcade vibe).
+Done when: 10–20 curated levels flow end-to-end.
+
+M8 — Boss framework (DOH) (3–4 days)
+
+Separate BossScene or embedded phase: vulnerable spots behind destructible shield; patterns (laser sweep, brick spawn, gravity pull, ball reflectors).
+Done when: at least one complete boss level with 2–3 patterns and readable telegraphs.
+
+M9 — Polishing pass: juice & UX (2–4 days)
+
+Screenshake on heavy hits, bloom/glow (fragment shader), animated capsules, parallax starfield.
+
+Pause/Resume, quick restart, key remap, colorblind palette option, photosensitivity safe mode (limit flashes).
+Done when: game feels “alive” without hurting performance.
+
+M10 — Level editor (internal first) (2–4 days)
+
+In-game dev panel: stamp bricks, set hitpoints, assign drop tables; export JSON.
+
+Later: save to localStorage or file download.
+Done when: you can block out a new level in <10 minutes and play it immediately.
+
+M11 — Save/Progression/Options (1 day)
+
+Local save: unlocked levels, high scores, options (SFX, music, photosensitivity, input mode).
+Done when: settings persist; corruption handled with defaults.
+
+M12 — QA & balance (ongoing)
+
+Difficulty curve (see §7); seed stability; mobile input tuning and performance.
+
+3) Data formats
+
+Level JSON (minimal)
+
+{
+  "id": "L-02",
+  "seed": 90210,
+  "rows": 14,
+  "cols": 20,
+  "tileSize": 16,
+  "background": "stars04",
+  "grid": [
+    "....................",
+    ".AABBCCDDGGDDCCBBAA.",
+    ".A--B--C--G--C--B--A",
+    "........GG.........."
+  ],
+  "legend": {
+    ".": "EMPTY",
+    "A": { "type":"BRICK", "hp":1, "score":50, "drops":"basic" },
+    "B": { "type":"BRICK", "hp":2, "score":100, "drops":"steel" },
+    "C": { "type":"GOLD",  "hp":999, "score":0, "drops":"none" },
+    "D": { "type":"EXPLODE","hp":1, "score":150, "drops":"none", "radius":2 },
+    "-": "EMPTY"
+  },
+  "dropTables": {
+    "basic": [
+      {"id":"EXPAND","weight":3},
+      {"id":"LASER","weight":2},
+      {"id":"DISRUPT","weight":1},
+      {"id":"SLOW","weight":2},
+      {"id":"1UP","weight":0.5}
+    ],
+    "steel":[{"id":"PIERCE","weight":4}]
+  }
+}
+
+
+Brick runtime
+
+export type BrickKind = 'BRICK'|'GOLD'|'EXPLODE'|'STEEL'|'REFLECTOR'|'PORTAL';
+export interface BrickDef {
+  kind: BrickKind; hp: number; score: number;
+  flags?: { indestructible?: boolean; };
+  onBreak?: 'explode'|'spawnCapsule'|'spawnBrick'|null;
+}
+
+4) Physics & collisions (Arcade Physics with custom bits)
+
+No gravity; ball is kinematic with manual velocity control.
+
+Continuous feel: we still rely on Arcade Physics; reduce tunneling:
+
+Cap ball speed realistically (≤ ~540 px/s @ 60fps is fine for 16px tiles).
+
+On collision, compute impact side using pre-step AABB; resolve to top/left/right/bottom to stabilize normal.
+
+Apply paddle english via contact offset (see formula above).
+
+Gold bricks: reflect ball (elastic); add subtle pitch-bend SFX for “clank”.
+
+Explosive bricks: breadth-first remove (within radius), spawn particles; invulnerable bricks ignore.
+
+5) Power-ups: rules of the road
+
+Expand: +16px width per stack, up to max; timer refreshes on recatch.
+
+Laser: paddle gains twin cannons; fire rate ~5/s; bullets destroy 1-hp bricks; consume on timer end.
+
+Disruption: spawn two extra balls; flagged as “child” for scoring parity.
+
+Slow: scale ball speed to 75% for N seconds (don’t drop below base at timer end).
+
+Catch (sticky): first contact “grabs” ball; release with key—applies +/- 5° angle variance so it’s not vertical.
+
+Breakthrough: ball ignores brick collision response (still deals damage), expires on timer or after N walls.
+
+Shield: temporary bottom wall.
+
+Timers centralized in a BuffSystem so stacking/cancellation is consistent.
+
+6) Audio & feel
+
+SFX palette: short FM-style bleeps for hits, metallic clang for steel/gold, rising arpeggio for multi-hit chains, capsule pickup “whoosh,” laser pews, boss roars (bitcrushed).
+
+Music: 2–4 loops (title, regular, high-intensity, boss). Crossfade on <X bricks left>.
+
+Dynamic mixing: duck music −3 dB on capsule spawns and boss tells.
+
+7) Difficulty curve (what to tune)
+
+Early levels: wide paddle, few indestructible bricks, limited side walls shaping shots.
+
+Mid: introduce multi-hit + awkward angles; increase ball base speed slightly per world; richer drop tables.
+
+Late: more gold, reflectors/deflectors, portals, moving bricks, lower drop rates for lifesavers.
+
+Levers you can pull
+
+Ball base/max speed per world;
+
+Paddle min/max width caps;
+
+Capsule drop weights (fewer EXPAND/LASER later);
+
+Brick HP & arrangement (angles that force edge play);
+
+Time bonus decay rate.
+
+Playtest checklist
+
+Average clear time per level target (e.g., 90–150s).
+
+Life loss distribution: target 1–2 per 3 levels early, rising later.
+
+Capsule efficacy: does any single power-up trivialize levels? If yes, reduce duration/weight.
+
+8) UI/UX & accessibility
+
+Readable HUD, high-contrast fonts; icons for each capsule with timers.
+
+Colorblind safe bricks (pattern overlays for HP tiers).
+
+Photosensitivity toggle: cap flash frequency, reduce particle density, disable screen-white flashes.
+
+Input options: pointer vs keys toggle; pointer smoothing factor slider.
+
+9) Performance targets
+
+Desktop & mobile browsers @ 60fps on mid devices.
+
+Tips
+
+Use sprite atlases; pool balls, capsules, bullets, particles.
+
+Avoid per-frame allocations; reuse vectors.
+
+Limit active particles; prewarm pools.
+
+WebGL only; disable expensive shaders on low-end (feature flag).
+
+10) Save, analytics (optional), and QA
+
+Save: JSON in localStorage { unlocked, highscores, options } with versioning.
+
+Analytics (optional): level attempts, fails, average bricks left on fail, power-up pickup rates—purely local or privacy-respecting endpoint.
+
+QA matrix: browsers (Chrome, Edge, Firefox, Safari), mobile Safari/Chrome, common resolutions, keyboard/mouse/touch.
+
+11) Art direction & 2D vs (faux) 3D
+
+Start with sprites (quicker iteration, tighter collision). Phaser shines here:
+
+Parallax starfields (3 layers), additive glows for lasers/balls (shader or blend mode).
+
+Fake depth: gradient lighting on bricks, subtle normal-map shader (LUT).
+
+Later: faux-3D boss via scale/rotation, or integrate Three.js for a background scene only (keep gameplay 2D) to avoid collision headaches.
+
+Asset guidance
+
+Brick tile: 16×8 or 16×12 px. Paddle 64×12 px base (scale up for Expand).
+
+Ball 6–8 px with 1px highlight; animations for speed (trail particles instead of scaling sprite).
+
+Capsules 12×12 px, distinct silhouettes.
+
+12) Example implementation notes (Phaser 3 + TS)
+
+Scene plumbing
+
+// src/core/game.ts
+new Phaser.Game({
+  type: Phaser.AUTO,
+  backgroundColor: '#0b0f1a',
+  scale: {
+    mode: Phaser.Scale.FIT,
+    autoCenter: Phaser.Scale.CENTER_BOTH,
+    width: GAME.virtual.w, height: GAME.virtual.h
+  },
+  physics: { default: 'arcade', arcade: { debug: false, fps: 60 } },
+  scene: [BootScene, PreloadScene, PlayScene, UIScene]
+});
+
+
+Deterministic RNG
+
+export class Rng {
+  private state: number;
+  constructor(seed: number) { this.state = seed >>> 0; }
+  next() { // xorshift32
+    let x = this.state; x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+    return (this.state = x >>> 0) / 0x100000000;
+  }
+  pick<T>(arr: T[]) { return arr[Math.floor(this.next()*arr.length)]; }
+}
+
+
+Drop selection
+
+function pickDrop(table: CapsuleDef[], rng: Rng): CapsuleDef | null {
+  const sum = table.reduce((a,c)=>a+c.weight,0);
+  if (sum <= 0) return null;
+  let r = rng.next()*sum;
+  for (const c of table){ if ((r -= c.weight) <= 0) return c; }
+  return null;
+}
+
+13) Content roadmap (first release)
+
+Levels: 20 handcrafted + 5 challenge.
+
+Capsules: 8 listed above.
+
+Bricks: normal, multi-hit, gold, explosive, reflector.
+
+Boss: DOH v1 with 3 patterns.
+
+Modes: Arcade (lives), Practice (infinite), Time Attack (per-level timer).
+
+Music: title, play, boss; SFX complete set.
+
+Accessibility: colorblind + photosensitivity options.
+
+14) Stretch goals (post-1.0)
+
+Moving bricks, portals, gravity zones; magnet paddle power-up.
+
+Daily seed challenge with leaderboard (local or privacy-friendly).
+
+Campaign map with forks; unlockable paddles/balls (cosmetic only).
+
+Replay system (record inputs w/ seeds).
+
+15) Week-by-week plan (example)
+
+Week 1: M1–M3 (core play loop, 5 levels).
+
+Week 2: M4–M6 (power-ups, scoring, 10 more levels).
+
+Week 3: M7–M9 (flow, juice, polish, basic editor).
+
+Week 4: M8 (boss), M11 (save), QA/balance, ship v0.1 demo.
